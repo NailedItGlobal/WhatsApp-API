@@ -15,6 +15,11 @@ import { encodeBase64 } from "jsr:@std/encoding/base64";
 import * as log from "../_shared/logger.ts";
 import { stringify } from "jsr:@std/csv/stringify";
 import { Json } from "../_shared/db_types.ts";
+import {
+  analyzeWithGroq,
+  GROQ_MEDIA_TYPES,
+  GROQ_VISION_MODEL,
+} from "./groq.ts";
 
 type ModalityTokenCount = { modality: string; tokenCount: number };
 
@@ -167,16 +172,20 @@ Deno.serve(async (req) => {
     );
   }
 
-  const model = config.model || "gemini-2.5-flash";
+  const useGroq = config.provider === "groq";
+
+  const model = config.model ||
+    (useGroq ? GROQ_VISION_MODEL : "gemini-2.5-flash");
 
   const language = config.language || "English";
 
-  const apiKey = config.api_key || Deno.env.get("GOOGLE_API_KEY");
+  const keyName = useGroq ? "GROQ_API_KEY" : "GOOGLE_API_KEY";
+  const apiKey = config.api_key || Deno.env.get(keyName);
 
   if (!apiKey) {
     return log_update_and_respond(
       "warn",
-      "GOOGLE_API_KEY not set. Skipping preprocessing.",
+      `${keyName} not set. Skipping preprocessing.`,
     );
   }
 
@@ -256,6 +265,13 @@ Deno.serve(async (req) => {
     );
   }
 
+  if (useGroq && !GROQ_MEDIA_TYPES.includes(mediaType)) {
+    return log_update_and_respond(
+      "info",
+      `Groq does not analyze ${mediaType} files. Skipping preprocessing.`,
+    );
+  }
+
   // Check if we need to use File API vs inline data. Max payload size is 20MB.
   // Use 19MB limit to leave space for prompt and other request data.
   // We multiply by 1.33 to account for the base64 encoding overhead.
@@ -269,7 +285,7 @@ Deno.serve(async (req) => {
   }
 
   // Check AI credits balance before touching storage (only when using our API key)
-  const billable = !config.api_key;
+  const billable = !useGroq && !config.api_key;
 
   // Fetch cost pricing before the LLM call
   const { data: costs } = await client
@@ -397,17 +413,27 @@ Deno.serve(async (req) => {
     contents.unshift({ text: prompt });
   }
 
-  let response: GenerateContentResponse;
+  let response: Pick<GenerateContentResponse, "text" | "usageMetadata">;
 
   try {
-    response = await genai.models.generateContent({
-      model,
-      contents: contents,
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: responseSchema,
-      },
-    });
+    response = useGroq
+      ? await analyzeWithGroq({
+        file,
+        base64File,
+        mimeType,
+        mediaType,
+        prompt,
+        model,
+        apiKey,
+      })
+      : await genai.models.generateContent({
+        model,
+        contents: contents,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: responseSchema,
+        },
+      });
   } catch (error) {
     // https://ai.google.dev/gemini-api/docs/troubleshooting
     const status = (error as ApiError).status;
@@ -421,20 +447,24 @@ Deno.serve(async (req) => {
       if (isQuotaExhausted) {
         return log_update_and_respond(
           "warn",
-          `Gemini API quota exhausted for ${model}. Skipping preprocessing.`,
+          `${
+            useGroq ? "Groq" : "Gemini"
+          } API quota exhausted for ${model}. Skipping preprocessing.`,
         );
       }
     }
 
     // 500, 503: transient server errors worth retrying
     if ([429, 500, 503].includes(status)) {
-      log.error("Retryable Gemini API error in preprocessing", error);
+      log.error("Retryable API error in preprocessing", error);
       throw error;
     }
 
     return log_update_and_respond(
       "error",
-      `Gemini API error in preprocessing. Skipping preprocessing. ${error}`,
+      `${
+        useGroq ? "Groq" : "Gemini"
+      } API error in preprocessing. Skipping preprocessing. ${error}`,
     );
   }
 
