@@ -35,6 +35,10 @@ dayjs.extend(utc);
 const MULTI_MESSAGE_RESPONSE = true;
 const RESPOND_FUNCTION_NAME = "respond";
 
+// A silence this long gets a dated note, so the model can tell an old visit
+// from the current one.
+const DATE_NOTE_GAP = 12 * 60 * 60 * 1000; // 12 hours
+
 const RESPOND_TOOL: ChatCompletionTool = {
   type: "function",
   function: {
@@ -220,8 +224,25 @@ export class ChatCompletionsHandler
     messages: MessageRow[],
   ): ChatCompletionMessageParam[] {
     const messageParams: ChatCompletionMessageParam[] = [];
+    let previous = 0;
 
     for (const row of messages) {
+      const timestamp = +new Date(row.timestamp);
+
+      // Never between a tool use and its result, which must stay together.
+      if (
+        !(row.content as Part & ToolInfo).tool &&
+        timestamp - previous > DATE_NOTE_GAP
+      ) {
+        messageParams.push({
+          role: "system",
+          content: `The messages below are from ${
+            dayjs.utc(timestamp).format("dddd, YYYY-MM-DD HH:mm [UTC]")
+          }`,
+        });
+      }
+      previous = timestamp;
+
       const lastParam = messageParams.at(-1);
 
       const param = this.toChatCompletion(row);
@@ -340,7 +361,9 @@ export class ChatCompletionsHandler
     }
 
     return {
-      role,
+      // What a team member sent, from the dashboard or the WhatsApp Business
+      // app, is the business speaking, not the contact.
+      role: row.direction === "outgoing" ? "assistant" : role,
       content: serialized,
     };
   }
