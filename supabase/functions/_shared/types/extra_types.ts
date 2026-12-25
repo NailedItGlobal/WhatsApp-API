@@ -11,7 +11,8 @@ export type Memory = {
 
 export type PreprocessingConfig = {
   mode?: "active" | "inactive";
-  model?: "gemini-2.5-pro" | "gemini-2.5-flash";
+  provider?: "google" | "groq";
+  model?: string;
   api_key?: string;
   language?: string;
   extra_prompt?: string;
