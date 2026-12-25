@@ -438,6 +438,27 @@ Deno.serve(async (req) => {
 
   const mcpServers: Map<string, MCPServer> = new Map();
 
+  // A newer message triggers its own run, which answers for the whole batch.
+  const hasNewerIncoming = async () => {
+    const { data: newer } = await client
+      .from("messages")
+      .select("id")
+      .eq("conversation_id", incoming.conversation_id)
+      .eq("direction", "incoming")
+      .gt("created_at", incoming.created_at)
+      .limit(1)
+      .maybeSingle()
+      .throwOnError();
+
+    if (newer) {
+      log.info(
+        `Newer message ${newer.id} for conversation ${conv.id} found while preparing the response. Skipping response.`,
+      );
+    }
+
+    return !!newer;
+  };
+
   let iteration = 0;
   const max_iterations = 10;
   let shouldContinue = true;
@@ -504,21 +525,8 @@ Deno.serve(async (req) => {
 
       // CHECK IF THERE IS A NEWER INCOMING MESSAGE (posterior to the incoming one)
 
-      const { data: new_message } = await client
-        .from("messages")
-        .select()
-        .eq("conversation_id", incoming.conversation_id)
-        .eq("direction", "incoming")
-        .gt("created_at", incoming.created_at)
-        .order("created_at", { ascending: true })
-        .limit(1)
-        .maybeSingle()
-        .throwOnError();
-
-      if (new_message) {
-        log.info(
-          `Newer message ${new_message.id} for conversation ${conv.id} found while processing tool use messages and/or waiting for pending preprocessing. Skipping response.`,
-        );
+      if (await hasNewerIncoming()) {
+        clearInterval(typingInterval);
 
         return new Response("ok", { headers: corsHeaders });
       }
@@ -629,6 +637,14 @@ Deno.serve(async (req) => {
       const agentRequest = await handler.prepareRequest();
 
       const agentResponse = await handler.sendRequest(agentRequest);
+
+      // The request can take long (provider rate limits and retries). If the
+      // contact wrote again meanwhile, sending this would answer twice.
+      if (await hasNewerIncoming()) {
+        clearInterval(typingInterval);
+
+        return new Response("ok", { headers: corsHeaders });
+      }
 
       response = await handler.processResponse(agentResponse);
 

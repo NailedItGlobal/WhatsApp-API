@@ -666,7 +666,12 @@ export class ChatCompletionsHandler
     const outgoing: MessageInsert[] = [];
 
     for (const msg of args.messages) {
-      if (msg.type === "text") {
+      const last = outgoing.at(-1)?.content;
+
+      if (msg.type === "text" && last?.type === "text") {
+        // One answer is one WhatsApp message, even if the model splits it.
+        last.text += `\n\n${msg.text}`;
+      } else if (msg.type === "text") {
         outgoing.push({
           organization_id: conversation.organization_id,
           service: conversation.service,
