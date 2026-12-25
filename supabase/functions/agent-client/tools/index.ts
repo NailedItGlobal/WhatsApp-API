@@ -26,9 +26,11 @@
 import { HTTPTools } from "./http.ts";
 import { SQLTools } from "./sql.ts";
 import { CalculatorTool } from "./calculator.ts";
+import { SlotsTool } from "./slots.ts";
 
 const FunctionTools = [
   CalculatorTool,
+  SlotsTool,
 ];
 const CustomTools: unknown[] = [];
 
